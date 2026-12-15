@@ -7,6 +7,9 @@ interface RateLimitEntry {
 /**
  * Creates an in-memory sliding-window rate limiter.
  *
+ * shortcut: per serverless instance on Vercel, so it resets on cold start and isn't shared
+ * across instances; move to a shared store (e.g. Upstash Redis) if abuse becomes real.
+ *
  * @param limit  Max requests allowed within the window.
  * @param windowMs  Window size in milliseconds.
  */

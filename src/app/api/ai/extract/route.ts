@@ -183,6 +183,12 @@ export async function POST(request: Request) {
         if (!response.ok) {
             const errText = await response.text();
             console.error("Groq API error:", response.status, errText);
+            if (response.status === 429) {
+                return NextResponse.json(
+                    { error: "AI usage limit reached. Please try again later or enter notes manually." },
+                    { status: 429 }
+                );
+            }
             return NextResponse.json(
                 { error: "AI extraction failed" },
                 { status: 500 }

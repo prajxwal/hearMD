@@ -15,6 +15,10 @@ import { createClient as createServerSupabaseClient } from "@/lib/supabase/serve
 import { createClient } from "@supabase/supabase-js";
 import { getAgentGraph } from "@/lib/agent/graph";
 import type { AgentOutput } from "@/lib/agent/types";
+import { createRateLimiter, rateLimitResponse } from "@/lib/rate-limit";
+
+// Each run makes 2 Groq calls; keep one doctor from draining the shared Groq quota
+const limiter = createRateLimiter(10, 15 * 60 * 1000);
 
 /**
  * POST /api/agent/run
@@ -33,6 +37,9 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
+    const { allowed, resetIn } = limiter.check(user.id);
+    if (!allowed) return rateLimitResponse(resetIn, 10);
+
     // Parse request
     let consultationId: string;
     let action: string | undefined;
@@ -49,6 +56,20 @@ export async function POST(request: Request) {
 
     if (!consultationId) {
         return NextResponse.json({ error: "consultationId is required" }, { status: 400 });
+    }
+
+    // The agent reads and writes with the service role, which bypasses RLS:
+    // check through RLS that this doctor owns the consultation (and the thread being resumed)
+    const { data: owned } = await supabase
+        .from("consultations")
+        .select("id, agent_thread_id")
+        .eq("id", consultationId)
+        .maybeSingle();
+    if (!owned) {
+        return NextResponse.json({ error: "Consultation not found" }, { status: 404 });
+    }
+    if (threadId && threadId !== owned.agent_thread_id) {
+        return NextResponse.json({ error: "Invalid thread" }, { status: 403 });
     }
 
     try {
