@@ -42,3 +42,6 @@ next-env.d.ts
 # IDE
 .idea
 .vscode
+
+# visible copy of .env (secrets)
+env.txt

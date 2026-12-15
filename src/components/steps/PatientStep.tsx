@@ -5,7 +5,6 @@ import { createClient } from "@/lib/supabase/client";
 import { SearchBar } from "@/components/ui";
 import { Button } from "@/components/ui";
 import { Search, Plus } from "lucide-react";
-import { generatePatientNumber } from "@/lib/utils";
 import { toast } from "sonner";
 import type { PatientSummary } from "@/lib/types";
 
@@ -122,12 +121,9 @@ export function PatientStep({ onComplete, loading, setLoading, initialPatientId 
                     return;
                 }
 
-                const patientNumber = await generatePatientNumber(supabase);
-
                 const { data: newPatient, error } = await supabase
                     .from("patients")
                     .insert({
-                        patient_number: patientNumber,
                         name: patientName,
                         age: parseInt(patientAge),
                         gender: patientGender,
@@ -142,7 +138,7 @@ export function PatientStep({ onComplete, loading, setLoading, initialPatientId 
                 patientId = newPatient.id;
                 patient = {
                     id: newPatient.id,
-                    patient_number: patientNumber,
+                    patient_number: newPatient.patient_number,
                     name: patientName,
                     age: parseInt(patientAge),
                     gender: patientGender,
@@ -152,7 +148,8 @@ export function PatientStep({ onComplete, loading, setLoading, initialPatientId 
 
             onComplete(patientId!, patient!, consent);
         } catch (error: unknown) {
-            const message = error instanceof Error ? error.message : "Failed to start";
+            // Supabase errors are plain objects, not Error instances
+            const message = (error as { message?: string })?.message || "Failed to start";
             toast.error(message);
             setLoading(false);
         }

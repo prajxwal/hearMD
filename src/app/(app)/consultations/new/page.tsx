@@ -116,7 +116,7 @@ export default function NewConsultationPage() {
                 return;
             }
         } catch (error: unknown) {
-            const message = error instanceof Error ? error.message : "Failed to start";
+            const message = (error as { message?: string })?.message || "Failed to start";
             toast.error(message);
         } finally {
             setLoading(false);

@@ -74,7 +74,7 @@ export async function noteCompletenessCheckNode(
     try {
         const llm = new ChatGroq({
             apiKey,
-            model: "llama-3.3-70b-versatile",
+            model: "openai/gpt-oss-120b",
             temperature: 0.1,
         });
 

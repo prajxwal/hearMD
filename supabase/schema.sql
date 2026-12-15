@@ -28,9 +28,11 @@ CREATE TABLE doctors (
 );
 
 -- Patients Table
+-- DB assigns patient numbers: clients can't see other doctors' patients (RLS), so they can't pick the next one
+CREATE SEQUENCE patient_number_seq;
 CREATE TABLE patients (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    patient_number TEXT UNIQUE,
+    patient_number TEXT UNIQUE DEFAULT 'P-' || lpad(nextval('patient_number_seq')::text, 4, '0'),
     name TEXT NOT NULL CHECK (char_length(trim(name)) > 0 AND char_length(name) <= 200),
     age INTEGER NOT NULL CHECK (age >= 0 AND age <= 150),
     gender TEXT NOT NULL CHECK (gender IN ('Male', 'Female', 'Other')),

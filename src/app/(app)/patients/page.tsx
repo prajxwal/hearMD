@@ -5,7 +5,6 @@ import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
 import { toast } from "sonner";
 import { Plus, X } from "lucide-react";
-import { generatePatientNumber } from "@/lib/utils";
 import { PageHeader, EmptyState, SearchBar, Button, ListSkeleton } from "@/components/ui";
 import { Input } from "@/components/ui";
 import type { Patient } from "@/lib/types";
@@ -77,10 +76,7 @@ export default function PatientsPage() {
 
             if (!doctor) throw new Error("Doctor profile not found");
 
-            const patientNumber = await generatePatientNumber(supabase);
-
             const { error } = await supabase.from("patients").insert({
-                patient_number: patientNumber,
                 name,
                 age: parseInt(age),
                 gender,
@@ -95,7 +91,7 @@ export default function PatientsPage() {
             resetForm();
             fetchPatients();
         } catch (error: unknown) {
-            const message = error instanceof Error ? error.message : "Failed to add patient";
+            const message = (error as { message?: string })?.message || "Failed to add patient";
             toast.error(message);
         } finally {
             setSaving(false);
