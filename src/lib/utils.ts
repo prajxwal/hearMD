@@ -60,3 +60,14 @@ export async function ensureDoctorProfile(supabase: SupabaseClient, user: User):
     });
     if (error) throw error;
 }
+
+/** Rows per page on list screens (Supabase caps a single request at 1000 rows). */
+export const PAGE_SIZE = 50;
+
+/**
+ * Make typed search text safe inside a PostgREST or()/ilike filter:
+ * , ( ) " split or break the filter and % * \ are wildcards.
+ */
+export function toFilterTerm(query: string): string {
+    return query.replace(/[,()"%*\\]/g, " ").replace(/\s+/g, " ").trim();
+}

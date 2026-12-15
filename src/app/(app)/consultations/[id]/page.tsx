@@ -143,6 +143,9 @@ export default function ConsultationDetailPage() {
                     diagnosis: editForm.diagnosis.trim() || null,
                     prescription: cleanRx,
                     instructions: editForm.instructions.trim() || null,
+                    // Agent results describe the old note; drop them so they're re-run, not trusted
+                    agent_output: null,
+                    agent_thread_id: null,
                     updated_at: new Date().toISOString(),
                 })
                 .eq("id", consultation.id);
@@ -159,6 +162,8 @@ export default function ConsultationDetailPage() {
                 diagnosis: editForm.diagnosis.trim() || null,
                 prescription: cleanRx,
                 instructions: editForm.instructions.trim() || null,
+                agent_output: null,
+                agent_thread_id: null,
             });
             setIsEditing(false);
             setEditForm(null);

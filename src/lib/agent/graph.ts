@@ -10,6 +10,7 @@
 
 import { StateGraph, START, END } from "@langchain/langgraph";
 import { PostgresSaver } from "@langchain/langgraph-checkpoint-postgres";
+import pg from "pg";
 
 import { AgentStateAnnotation, type AgentGraphState } from "./state";
 
@@ -80,7 +81,9 @@ export async function getAgentGraph() {
 
     if (databaseUrl) {
         // Own schema: Supabase exposes `public` over the REST API, and checkpoints hold patient data
-        const checkpointer = PostgresSaver.fromConnString(databaseUrl, { schema: "langgraph" });
+        // Small pool per serverless instance: Supabase's pooler allows only ~15 clients in total
+        const pool = new pg.Pool({ connectionString: databaseUrl, max: 2 });
+        const checkpointer = new PostgresSaver(pool, undefined, { schema: "langgraph" });
         await checkpointer.setup(); // Creates the checkpoint tables if needed
         _checkpointer = checkpointer;
         _compiledGraph = graph.compile({ checkpointer });

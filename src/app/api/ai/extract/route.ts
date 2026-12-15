@@ -94,7 +94,7 @@ type ExtractionPhase = "history" | "examination" | "complete";
  * POST /api/ai/extract
  *
  * Accepts { transcript, phase, existingNote? } and returns structured clinical notes
- * extracted by Groq (Llama 3.3 70B).
+ * extracted by Groq (openai/gpt-oss-120b).
  */
 export async function POST(request: Request) {
     // Auth check

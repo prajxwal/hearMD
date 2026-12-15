@@ -25,7 +25,8 @@ export default function DashboardPage() {
 
         async function fetchData() {
             try {
-                const today = new Date().toISOString().split("T")[0];
+                // Local midnight, not UTC: in India the UTC date rolls over at 05:30
+                const today = new Date(new Date().setHours(0, 0, 0, 0)).toISOString();
 
                 const { count: patientCount } = await supabase
                     .from("patients")

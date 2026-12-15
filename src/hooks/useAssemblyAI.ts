@@ -7,7 +7,20 @@ interface UseAssemblyAIReturn {
     isConnected: boolean;
     error: string | null;
     startRecording: () => Promise<void>;
-    stopRecording: () => Promise<void>;
+    /** Stops recording and resolves with the final transcript (last spoken line included) */
+    stopRecording: () => Promise<string>;
+}
+
+// How long to wait for AssemblyAI to flush the last turn after Terminate
+const TERMINATE_WAIT_MS = 3000;
+
+/** Join completed turns in order, plus the unfinished last line if any. */
+export function joinTurns(turns: Map<number, string>, partial?: string, partialMarker = ""): string {
+    const lines = Array.from(turns.entries())
+        .sort(([a], [b]) => a - b)
+        .map(([, text]) => text);
+    if (partial) lines.push(partialMarker + partial);
+    return lines.join("\n\n");
 }
 
 export function useAssemblyAI(): UseAssemblyAIReturn {
@@ -22,14 +35,12 @@ export function useAssemblyAI(): UseAssemblyAIReturn {
 
     // Track completed turns by turn_order (Map so formatted replaces unformatted)
     const completedTurnsRef = useRef<Map<number, string>>(new Map());
+    // Latest unfinished line, so stopping mid-sentence doesn't drop it
+    const partialRef = useRef("");
+    // Resolves when AssemblyAI confirms the session ended (all turns flushed)
+    const terminatedRef = useRef<(() => void) | null>(null);
 
-    const buildTranscript = (partial?: string) => {
-        const turns = Array.from(completedTurnsRef.current.entries())
-            .sort(([a], [b]) => a - b)
-            .map(([, text]) => text);
-        if (partial) turns.push("⏳ " + partial);
-        return turns.join("\n\n");
-    };
+    const buildTranscript = (partial?: string) => joinTurns(completedTurnsRef.current, partial, "⏳ ");
 
     /**
      * Clean up all resources (WebSocket, mic stream, AudioContext).
@@ -38,11 +49,12 @@ export function useAssemblyAI(): UseAssemblyAIReturn {
     const cleanupResources = useCallback(async () => {
         // Close WebSocket
         if (wsRef.current) {
-            if (wsRef.current.readyState === WebSocket.OPEN) {
-                wsRef.current.send(JSON.stringify({ type: "Terminate" }));
-                wsRef.current.close();
+            const ws = wsRef.current;
+            wsRef.current = null; // cleared first so onclose knows this close was intended
+            if (ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ type: "Terminate" }));
+                ws.close(1000);
             }
-            wsRef.current = null;
         }
 
         // Stop mic stream
@@ -83,6 +95,7 @@ export function useAssemblyAI(): UseAssemblyAIReturn {
         setError(null);
         setTranscript("");
         completedTurnsRef.current = new Map();
+        partialRef.current = "";
 
         try {
             // 1. Get temporary token from our API
@@ -138,13 +151,16 @@ export function useAssemblyAI(): UseAssemblyAIReturn {
                     if (msg.end_of_turn) {
                         // Set/overwrite this turn (formatted replaces unformatted)
                         completedTurnsRef.current.set(turnOrder, msg.transcript);
+                        partialRef.current = "";
                         setTranscript(buildTranscript());
                     } else {
                         // Partial — show with indicator
+                        partialRef.current = msg.transcript;
                         setTranscript(buildTranscript(msg.transcript));
                     }
                 } else if (msg.type === "Termination") {
                     console.log(`Session ended: ${msg.audio_duration_seconds}s of audio`);
+                    terminatedRef.current?.();
                 }
             };
 
@@ -157,8 +173,12 @@ export function useAssemblyAI(): UseAssemblyAIReturn {
             ws.onclose = (e) => {
                 setIsConnected(false);
                 isStartingRef.current = false;
-                if (e.code !== 1000) {
+                terminatedRef.current?.();
+                // Closed without us stopping (network drop, expired token): stop the mic and tell the doctor
+                if (e.code !== 1000 && wsRef.current === ws) {
                     console.warn("WebSocket closed:", e.code, e.reason);
+                    setError("Transcription connection lost. Stop and resume recording to continue.");
+                    cleanupResources();
                 }
             };
 
@@ -182,9 +202,24 @@ export function useAssemblyAI(): UseAssemblyAIReturn {
     }, [isConnected, cleanupResources]);
 
     const stopRecording = useCallback(async () => {
-        // Set final transcript (completed turns only, no partials)
-        setTranscript(buildTranscript());
+        const ws = wsRef.current;
+        if (ws && ws.readyState === WebSocket.OPEN) {
+            // Stop sending audio, then let AssemblyAI flush the final (formatted) turn before closing
+            streamRef.current?.getTracks().forEach((track) => track.stop());
+            await new Promise<void>((resolve) => {
+                const timer = setTimeout(resolve, TERMINATE_WAIT_MS);
+                terminatedRef.current = () => {
+                    clearTimeout(timer);
+                    resolve();
+                };
+                ws.send(JSON.stringify({ type: "Terminate" }));
+            });
+            terminatedRef.current = null;
+        }
+        const final = joinTurns(completedTurnsRef.current, partialRef.current);
+        setTranscript(final);
         await cleanupResources();
+        return final;
     }, [cleanupResources]);
 
     return { transcript, isConnected, error, startRecording, stopRecording };

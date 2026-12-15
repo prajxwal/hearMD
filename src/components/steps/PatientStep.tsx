@@ -6,6 +6,7 @@ import { SearchBar } from "@/components/ui";
 import { Button } from "@/components/ui";
 import { Search, Plus } from "lucide-react";
 import { toast } from "sonner";
+import { toFilterTerm } from "@/lib/utils";
 import type { PatientSummary } from "@/lib/types";
 
 interface PatientStepProps {
@@ -63,7 +64,8 @@ export function PatientStep({ onComplete, loading, setLoading, initialPatientId 
     }, [initialPatientId]);
 
     // Search patients
-    const searchPatients = useCallback(async (query: string) => {
+    const searchPatients = useCallback(async (rawQuery: string) => {
+        const query = toFilterTerm(rawQuery);
         if (query.length < 2) {
             setSearchResults([]);
             return;

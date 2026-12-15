@@ -8,11 +8,14 @@ import { Plus, X } from "lucide-react";
 import { PageHeader, EmptyState, SearchBar, Button, ListSkeleton } from "@/components/ui";
 import { Input } from "@/components/ui";
 import type { Patient } from "@/lib/types";
+import { PAGE_SIZE, toFilterTerm } from "@/lib/utils";
 
 export default function PatientsPage() {
     const [patients, setPatients] = useState<Patient[]>([]);
+    const [total, setTotal] = useState(0);
     const [search, setSearch] = useState("");
     const [loading, setLoading] = useState(true);
+    const [loadingMore, setLoadingMore] = useState(false);
     const [showAddModal, setShowAddModal] = useState(false);
 
     // Form state
@@ -22,24 +25,48 @@ export default function PatientsPage() {
     const [phone, setPhone] = useState("");
     const [saving, setSaving] = useState(false);
 
-    useEffect(() => {
-        fetchPatients();
-    }, []);
+    // Search and page in the database: loading everything stops at Supabase's 1000-row cap
+    const fetchPage = async (offset: number, rawSearch: string) => {
+        const term = toFilterTerm(rawSearch);
+        let query = createClient()
+            .from("patients")
+            .select("*", { count: "exact" })
+            .order("created_at", { ascending: false })
+            .range(offset, offset + PAGE_SIZE - 1);
+        if (term) query = query.or(`name.ilike.%${term}%,patient_number.ilike.%${term}%,phone.ilike.%${term}%`);
+        const { data, error, count } = await query;
+        if (error) throw error;
+        return { rows: (data || []) as Patient[], count: count ?? 0 };
+    };
 
-    const fetchPatients = async () => {
+    const fetchPatients = async (rawSearch = search) => {
         try {
-            const supabase = createClient();
-            const { data, error } = await supabase
-                .from("patients")
-                .select("*")
-                .order("created_at", { ascending: false });
-
-            if (error) throw error;
-            setPatients(data || []);
+            const { rows, count } = await fetchPage(0, rawSearch);
+            setPatients(rows);
+            setTotal(count);
         } catch (error) {
             console.error("Error fetching patients:", error);
         } finally {
             setLoading(false);
+        }
+    };
+
+    useEffect(() => {
+        const timer = setTimeout(() => fetchPatients(search), search ? 300 : 0);
+        return () => clearTimeout(timer);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [search]);
+
+    const loadMore = async () => {
+        setLoadingMore(true);
+        try {
+            const { rows } = await fetchPage(patients.length, search);
+            setPatients((prev) => [...prev, ...rows]);
+        } catch (error) {
+            console.error("Error fetching patients:", error);
+            toast.error("Failed to load more patients");
+        } finally {
+            setLoadingMore(false);
         }
     };
 
@@ -105,20 +132,13 @@ export default function PatientsPage() {
         setPhone("");
     };
 
-    const filteredPatients = patients.filter(
-        (p) =>
-            p.name.toLowerCase().includes(search.toLowerCase()) ||
-            (p.patient_number && p.patient_number.toLowerCase().includes(search.toLowerCase())) ||
-            (p.phone && p.phone.includes(search))
-    );
-
     if (loading) return <ListSkeleton />;
 
     return (
         <div className="space-y-8">
             <PageHeader
                 title="Patients"
-                subtitle={`${patients.length} patient${patients.length !== 1 ? "s" : ""} registered`}
+                subtitle={`${total} patient${total !== 1 ? "s" : ""}${search ? " found" : " registered"}`}
                 actions={
                     <Button
                         onClick={() => setShowAddModal(true)}
@@ -137,13 +157,13 @@ export default function PatientsPage() {
 
             {/* Patient List */}
             <div className="border-2 border-[var(--border)]">
-                {filteredPatients.length === 0 ? (
+                {patients.length === 0 ? (
                     <EmptyState
                         message={search ? "No patients match your search" : "No patients yet"}
                     />
                 ) : (
                     <div className="divide-y-2 divide-[var(--border)]">
-                        {filteredPatients.map((patient) => (
+                        {patients.map((patient) => (
                             <Link
                                 key={patient.id}
                                 href={`/patients/${patient.id}`}
@@ -162,6 +182,12 @@ export default function PatientsPage() {
                     </div>
                 )}
             </div>
+
+            {patients.length < total && (
+                <Button variant="secondary" onClick={loadMore} loading={loadingMore}>
+                    Load more ({total - patients.length} remaining)
+                </Button>
+            )}
 
             {/* Add Patient Modal */}
             {showAddModal && (

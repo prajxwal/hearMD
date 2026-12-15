@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { toast } from "sonner";
@@ -59,6 +59,15 @@ export default function NewConsultationPage() {
 
     // AI extraction loading
     const [aiLoading, setAiLoading] = useState(false);
+    const [completed, setCompleted] = useState(false);
+
+    // Warn before leaving mid-consultation (drafts are saved, but unsaved edits would be lost)
+    useEffect(() => {
+        if (!consultationId || completed) return;
+        const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+        window.addEventListener("beforeunload", warn);
+        return () => window.removeEventListener("beforeunload", warn);
+    }, [consultationId, completed]);
 
     // ── Step transitions ────────────────────────────────────
 
@@ -123,118 +132,127 @@ export default function NewConsultationPage() {
         }
     };
 
+    type Extraction = {
+        chief_complaint?: string;
+        history_of_present_illness?: string[];
+        past_medical_history?: string[];
+        examination?: string[];
+        investigations?: string[];
+        diagnosis?: string;
+        prescription?: Partial<Prescription>[];
+        instructions?: string;
+    };
+
+    /** Ask the AI to extract notes from a transcript; null (with a toast) when it can't. */
+    const extractNotes = async (
+        text: string,
+        extractPhase: ConsultationPhase,
+        existingNote?: Record<string, unknown>
+    ): Promise<Extraction | null> => {
+        if (text.trim().length < 20) return null;
+        setAiLoading(true);
+        try {
+            const res = await fetch("/api/ai/extract", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ transcript: text, phase: extractPhase, existingNote }),
+            });
+            if (!res.ok) {
+                const body = await res.json().catch(() => ({}));
+                toast.error(body.error || "AI extraction failed — fill in notes manually");
+                return null;
+            }
+            return (await res.json()) as Extraction;
+        } catch {
+            toast.error("AI extraction failed — fill in notes manually");
+            return null;
+        } finally {
+            setAiLoading(false);
+        }
+    };
+
+    const applyPrescription = (ai: Extraction) => {
+        setMedications(
+            (ai.prescription || []).map((p) => ({
+                name: p.name || "",
+                morning: p.morning || "0",
+                noon: p.noon || "0",
+                night: p.night || "0",
+                timing: p.timing || "After Food",
+                duration: p.duration || "",
+            }))
+        );
+        setInstructions(ai.instructions || "");
+    };
+
+    /** Persist work in progress so a refresh or closed tab doesn't lose the consultation. */
+    const saveDraft = async (patch: Record<string, unknown>) => {
+        if (!consultationId) return;
+        const { error } = await createClient().from("consultations").update(patch).eq("id", consultationId);
+        if (error) toast.error(`Couldn't save progress: ${error.message}`);
+    };
+
     /**
      * Phase 1 → Pause for examination (Resume path).
-     * Recording is already stopped by RecordingStep modal.
      * Sends transcript with phase="history", shows notes with pending fields.
      */
     const handlePauseForExamination = async () => {
         setIsRecording(false);
-        await stopTranscription();
-        const finalTranscript = liveTranscript;
+        const finalTranscript = await stopTranscription();
         setPhase1Transcript(finalTranscript);
         setTranscript(finalTranscript);
+        setStep("notes");
+        await saveDraft({ transcript: finalTranscript });
 
-        // AI extraction — Phase 1 (history only)
-        if (finalTranscript && finalTranscript.trim().length >= 20) {
-            setAiLoading(true);
-            setStep("notes");
-            try {
-                const res = await fetch("/api/ai/extract", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({
-                        transcript: finalTranscript,
-                        phase: "history",
-                    }),
-                });
-
-                if (res.ok) {
-                    const ai = await res.json();
-                    setNotes({
-                        chiefComplaint: ai.chief_complaint || "",
-                        historyOfPresentIllness: ai.history_of_present_illness || [],
-                        pastMedicalHistory: ai.past_medical_history || [],
-                        examination: [],
-                        investigations: [],
-                        diagnosis: "",
-                    });
-                    setAiPrefilled(true);
-                    toast.success("Phase 1 notes generated — review history, then resume for examination");
-                } else {
-                    toast.error("AI extraction failed — fill in notes manually");
-                }
-            } catch {
-                toast.error("AI extraction failed — fill in notes manually");
-            } finally {
-                setAiLoading(false);
-            }
+        const ai = await extractNotes(finalTranscript, "history");
+        if (ai) {
+            const next = {
+                chiefComplaint: ai.chief_complaint || "",
+                historyOfPresentIllness: ai.history_of_present_illness || [],
+                pastMedicalHistory: ai.past_medical_history || [],
+                examination: [],
+                investigations: [],
+                diagnosis: "",
+            };
+            setNotes(next);
+            setAiPrefilled(true);
+            await saveDraft({
+                chief_complaint: next.chiefComplaint,
+                history_of_present_illness: next.historyOfPresentIllness,
+                past_medical_history: next.pastMedicalHistory,
+            });
+            toast.success("Phase 1 notes generated — review history, then resume for examination");
         } else {
-            setStep("notes");
             toast.success("Recording paused. Fill in history notes, then resume for examination.");
         }
     };
 
     /**
      * Single-session complete flow (Proceed path).
-     * Recording is already stopped by RecordingStep modal.
      * Sends transcript with phase="complete", AI extracts everything in one pass.
      */
     const handleProceedComplete = async () => {
         setIsRecording(false);
-        await stopTranscription();
-        const finalTranscript = liveTranscript;
+        const finalTranscript = await stopTranscription();
         setTranscript(finalTranscript);
         setPhase("complete");
+        setStep("notes");
+        await saveDraft({ transcript: finalTranscript });
 
-        // AI extraction — Complete (full single-pass extraction)
-        if (finalTranscript && finalTranscript.trim().length >= 20) {
-            setAiLoading(true);
-            setStep("notes");
-            try {
-                const res = await fetch("/api/ai/extract", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({
-                        transcript: finalTranscript,
-                        phase: "complete",
-                    }),
-                });
-
-                if (res.ok) {
-                    const ai = await res.json();
-                    setNotes({
-                        chiefComplaint: ai.chief_complaint || "",
-                        historyOfPresentIllness: ai.history_of_present_illness || [],
-                        pastMedicalHistory: ai.past_medical_history || [],
-                        examination: ai.examination || [],
-                        investigations: ai.investigations || [],
-                        diagnosis: ai.diagnosis || "",
-                    });
-                    setMedications(
-                        (ai.prescription || []).map((p: { name?: string; morning?: string; noon?: string; night?: string; timing?: string; duration?: string }) => ({
-                            name: p.name || "",
-                            morning: p.morning || "0",
-                            noon: p.noon || "0",
-                            night: p.night || "0",
-                            timing: p.timing || "After Food",
-                            duration: p.duration || "",
-                        }))
-                    );
-                    setInstructions(ai.instructions || "");
-                    setAiPrefilled(true);
-                    toast.success("Full notes generated — review all fields before saving");
-                } else {
-                    toast.error("AI extraction failed — fill in notes manually");
-                }
-            } catch {
-                toast.error("AI extraction failed — fill in notes manually");
-            } finally {
-                setAiLoading(false);
-            }
+        const ai = await extractNotes(finalTranscript, "complete");
+        if (ai) {
+            setNotes({
+                chiefComplaint: ai.chief_complaint || "",
+                historyOfPresentIllness: ai.history_of_present_illness || [],
+                pastMedicalHistory: ai.past_medical_history || [],
+                examination: ai.examination || [],
+                investigations: ai.investigations || [],
+                diagnosis: ai.diagnosis || "",
+            });
+            applyPrescription(ai);
+            setAiPrefilled(true);
+            toast.success("Full notes generated — review all fields before saving");
         } else {
-            setPhase("complete");
-            setStep("notes");
             toast.success("Recording stopped. Fill in notes manually.");
         }
     };
@@ -263,69 +281,43 @@ export default function NewConsultationPage() {
      */
     const handleStopRecording = async () => {
         setIsRecording(false);
-        await stopTranscription();
-        const phase2Transcript = liveTranscript;
+        const phase2Transcript = await stopTranscription();
 
-        // Merge transcripts
         const mergedTranscript = phase1Transcript
             ? `${phase1Transcript}\n\n--- Examination ---\n\n${phase2Transcript}`
             : phase2Transcript;
         setTranscript(mergedTranscript);
+        setStep("notes");
+        await saveDraft({ transcript: mergedTranscript });
 
-        // AI extraction — Phase 2 (examination, with existing notes context)
-        if (phase2Transcript && phase2Transcript.trim().length >= 20) {
-            setAiLoading(true);
-            setStep("notes");
-            try {
-                const res = await fetch("/api/ai/extract", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({
-                        transcript: phase2Transcript,
-                        phase: "examination",
-                        existingNote: {
-                            chief_complaint: notes.chiefComplaint,
-                            history_of_present_illness: notes.historyOfPresentIllness,
-                        },
-                    }),
-                });
-
-                if (res.ok) {
-                    const ai = await res.json();
-                    setNotes((prev) => ({
-                        ...prev,
-                        examination: ai.examination || [],
-                        investigations: ai.investigations || [],
-                        diagnosis: ai.diagnosis || "",
-                    }));
-                    setMedications(
-                        (ai.prescription || []).map((p: { name?: string; morning?: string; noon?: string; night?: string; timing?: string; duration?: string }) => ({
-                            name: p.name || "",
-                            morning: p.morning || "0",
-                            noon: p.noon || "0",
-                            night: p.night || "0",
-                            timing: p.timing || "After Food",
-                            duration: p.duration || "",
-                        }))
-                    );
-                    setInstructions(ai.instructions || "");
-                    setAiPrefilled(true);
-                    toast.success("Full notes generated — review all fields before saving");
-                } else {
-                    toast.error("AI extraction failed — fill in notes manually");
-                }
-            } catch {
-                toast.error("AI extraction failed — fill in notes manually");
-            } finally {
-                setAiLoading(false);
-            }
+        const ai = await extractNotes(phase2Transcript, "examination", {
+            chief_complaint: notes.chiefComplaint,
+            history_of_present_illness: notes.historyOfPresentIllness,
+        });
+        if (ai) {
+            setNotes((prev) => ({
+                ...prev,
+                examination: ai.examination || [],
+                investigations: ai.investigations || [],
+                diagnosis: ai.diagnosis || "",
+            }));
+            applyPrescription(ai);
+            setAiPrefilled(true);
+            toast.success("Full notes generated — review all fields before saving");
         } else {
-            setStep("notes");
             toast.success("Recording stopped. Fill in examination notes.");
         }
     };
 
     const handleNotesComplete = () => {
+        saveDraft({
+            chief_complaint: notes.chiefComplaint,
+            history_of_present_illness: notes.historyOfPresentIllness,
+            past_medical_history: notes.pastMedicalHistory,
+            examination: notes.examination,
+            investigations: notes.investigations,
+            diagnosis: notes.diagnosis,
+        });
         setStep("prescription");
         toast.success("Notes saved");
     };
@@ -337,6 +329,8 @@ export default function NewConsultationPage() {
         }
 
         setLoading(true);
+        // Open the tab during the click; browsers block window.open after an await
+        const rxTab = window.open("", "_blank");
         try {
             const supabase = createClient();
             const { error } = await supabase
@@ -359,8 +353,8 @@ export default function NewConsultationPage() {
 
             toast.success("Consultation completed! Running post-consultation agent…");
 
-            // Auto-open prescription in a new tab
-            window.open(`/prescription/${consultationId}`, "_blank");
+            setCompleted(true);
+            if (rxTab) rxTab.location.href = `/prescription/${consultationId}`;
 
             // Fire post-consultation agent in background
             fetch("/api/agent/run", {
@@ -375,6 +369,7 @@ export default function NewConsultationPage() {
             // Redirect to consultation detail page where agent output will appear
             setTimeout(() => router.push(`/consultations/${consultationId}`), 1500);
         } catch (error) {
+            rxTab?.close();
             console.error("Error saving consultation:", error);
             toast.error("Failed to save consultation");
         } finally {
