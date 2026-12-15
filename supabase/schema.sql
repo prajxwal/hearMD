@@ -69,59 +69,80 @@ ALTER TABLE doctors ENABLE ROW LEVEL SECURITY;
 ALTER TABLE patients ENABLE ROW LEVEL SECURITY;
 ALTER TABLE consultations ENABLE ROW LEVEL SECURITY;
 
--- RLS Policies for doctors
-CREATE POLICY "Users can view own doctor profile"
-    ON doctors FOR SELECT
-    USING (auth.uid() = user_id);
+-- Helper: the signed-in user's doctor id (security definer so policies don't recurse through doctors RLS)
+create schema if not exists private; -- not exposed over the REST API
+revoke all on schema private from public, anon;
+grant usage on schema private to authenticated;
 
-CREATE POLICY "Users can insert own doctor profile"
-    ON doctors FOR INSERT
-    WITH CHECK (auth.uid() = user_id);
+create or replace function private.current_doctor_id()
+returns uuid
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+    select id from public.doctors where user_id = (select auth.uid())
+$$;
+revoke all on function private.current_doctor_id() from public, anon;
+grant execute on function private.current_doctor_id() to authenticated;
 
-CREATE POLICY "Users can update own doctor profile"
-    ON doctors FOR UPDATE
-    USING (auth.uid() = user_id);
+-- doctors
+drop policy if exists "Users can view own doctor profile" on public.doctors;
+drop policy if exists "Users can insert own doctor profile" on public.doctors;
+drop policy if exists "Users can update own doctor profile" on public.doctors;
+create policy "Users can view own doctor profile" on public.doctors
+    for select to authenticated using (user_id = (select auth.uid()));
+create policy "Users can insert own doctor profile" on public.doctors
+    for insert to authenticated with check (user_id = (select auth.uid()));
+create policy "Users can update own doctor profile" on public.doctors
+    for update to authenticated
+    using (user_id = (select auth.uid())) with check (user_id = (select auth.uid()));
 
--- RLS Policies for patients
--- Allow doctors to manage their own patients
-CREATE POLICY "Doctors can view own patients"
-    ON patients FOR SELECT
-    USING (created_by IN (SELECT id FROM doctors WHERE user_id = auth.uid()));
+-- patients
+drop policy if exists "Doctors can view own patients" on public.patients;
+drop policy if exists "Doctors can insert patients" on public.patients;
+drop policy if exists "Doctors can update own patients" on public.patients;
+drop policy if exists "Doctors can delete own patients" on public.patients;
+create policy "Doctors can view own patients" on public.patients
+    for select to authenticated using (created_by = (select private.current_doctor_id()));
+create policy "Doctors can insert patients" on public.patients
+    for insert to authenticated with check (created_by = (select private.current_doctor_id()));
+create policy "Doctors can update own patients" on public.patients
+    for update to authenticated
+    using (created_by = (select private.current_doctor_id()))
+    with check (created_by = (select private.current_doctor_id()));
+create policy "Doctors can delete own patients" on public.patients
+    for delete to authenticated using (created_by = (select private.current_doctor_id()));
 
-CREATE POLICY "Doctors can insert patients"
-    ON patients FOR INSERT
-    WITH CHECK (created_by IN (SELECT id FROM doctors WHERE user_id = auth.uid()));
+-- consultations: own doctor_id AND a patient of that same doctor
+drop policy if exists "Doctors can view own consultations" on public.consultations;
+drop policy if exists "Doctors can insert consultations" on public.consultations;
+drop policy if exists "Doctors can update own consultations" on public.consultations;
+drop policy if exists "Doctors can delete own consultations" on public.consultations;
+create policy "Doctors can view own consultations" on public.consultations
+    for select to authenticated using (doctor_id = (select private.current_doctor_id()));
+create policy "Doctors can insert consultations" on public.consultations
+    for insert to authenticated
+    with check (
+        doctor_id = (select private.current_doctor_id())
+        and patient_id in (select id from public.patients where created_by = (select private.current_doctor_id()))
+    );
+create policy "Doctors can update own consultations" on public.consultations
+    for update to authenticated
+    using (doctor_id = (select private.current_doctor_id()))
+    with check (
+        doctor_id = (select private.current_doctor_id())
+        and patient_id in (select id from public.patients where created_by = (select private.current_doctor_id()))
+    );
+create policy "Doctors can delete own consultations" on public.consultations
+    for delete to authenticated using (doctor_id = (select private.current_doctor_id()));
 
-CREATE POLICY "Doctors can update own patients"
-    ON patients FOR UPDATE
-    USING (created_by IN (SELECT id FROM doctors WHERE user_id = auth.uid()));
+-- Grants: anon never touches these tables; nobody needs TRUNCATE/TRIGGER/REFERENCES via the API
+revoke all on public.doctors, public.patients, public.consultations from anon;
+revoke truncate, trigger, references on public.doctors, public.patients, public.consultations from authenticated;
 
-CREATE POLICY "Doctors can delete own patients"
-    ON patients FOR DELETE
-    USING (created_by IN (SELECT id FROM doctors WHERE user_id = auth.uid()));
-
--- RLS Policies for consultations
-CREATE POLICY "Doctors can view own consultations"
-    ON consultations FOR SELECT
-    USING (doctor_id IN (SELECT id FROM doctors WHERE user_id = auth.uid()));
-
-CREATE POLICY "Doctors can insert consultations"
-    ON consultations FOR INSERT
-    WITH CHECK (doctor_id IN (SELECT id FROM doctors WHERE user_id = auth.uid()));
-
-CREATE POLICY "Doctors can update own consultations"
-    ON consultations FOR UPDATE
-    USING (doctor_id IN (SELECT id FROM doctors WHERE user_id = auth.uid()));
-
-CREATE POLICY "Doctors can delete own consultations"
-    ON consultations FOR DELETE
-    USING (doctor_id IN (SELECT id FROM doctors WHERE user_id = auth.uid()));
-
--- Indexes for performance
-CREATE INDEX idx_doctors_user_id ON doctors(user_id);
-CREATE INDEX idx_patients_created_by ON patients(created_by);
-CREATE INDEX idx_patients_name ON patients(name);
-CREATE INDEX idx_patients_patient_number ON patients(patient_number);
-CREATE INDEX idx_consultations_doctor_id ON consultations(doctor_id);
-CREATE INDEX idx_consultations_patient_id ON consultations(patient_id);
-CREATE INDEX idx_consultations_created_at ON consultations(created_at DESC);
+-- Indexes (match the list queries: owner + newest first)
+create index idx_patients_created_by_created_at on public.patients (created_by, created_at desc);
+create index idx_consultations_doctor_id_created_at on public.consultations (doctor_id, created_at desc);
+create index idx_consultations_patient_id on public.consultations (patient_id);
+create index idx_consultations_created_at on public.consultations (created_at desc);

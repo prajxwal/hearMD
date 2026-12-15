@@ -42,6 +42,7 @@ export async function fetchContextNode(
                 prescription,
                 instructions,
                 patient_id,
+                doctor_id,
                 patient:patients(id, patient_number, name, age, gender, dob),
                 doctor:doctors(full_name, specialization, registration_number, clinic_name, clinic_address)
             `)
@@ -81,6 +82,7 @@ export async function fetchContextNode(
                 past_medical_history
             `)
             .eq("patient_id", consultation.patient_id)
+            .eq("doctor_id", consultation.doctor_id) // service role bypasses RLS: only this doctor's records
             .neq("id", state.consultationId) // exclude current consultation
             .order("created_at", { ascending: false })
             .limit(10);
