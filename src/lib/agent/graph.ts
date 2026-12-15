@@ -2,7 +2,7 @@
  * LangGraph StateGraph definition for the hearMD Post-Consultation Agent.
  *
  * Graph topology:
- *   START → fetchContext → [drugInteractionCheck, noteCompletenessCheck, referralDetection] (parallel)
+ *   START → fetchContext → (error? END) → [drugInteractionCheck, noteCompletenessCheck, referralDetection] (parallel)
  *         → assembleOutput → (escalation?) → formatArtifacts → END
  *
  * Uses PostgresSaver checkpointer for durable HITL on serverless (Vercel).
@@ -45,12 +45,10 @@ const graph = new StateGraph(AgentStateAnnotation)
     // Edges: START → fetchContext
     .addEdge(START, "fetchContext")
 
-    // Fan-out: fetchContext → 3 parallel nodes
-    .addConditionalEdges("fetchContext", (_state: AgentGraphState) => [
-        "drugInteractionCheck",
-        "noteCompletenessCheck",
-        "referralDetection",
-    ])
+    // Fan-out to the 3 checks, or stop if the consultation couldn't be loaded
+    .addConditionalEdges("fetchContext", (state: AgentGraphState) =>
+        state.error ? END : ["drugInteractionCheck", "noteCompletenessCheck", "referralDetection"]
+    )
 
     // Fan-in: all 3 parallel nodes → assembleOutput
     .addEdge("drugInteractionCheck", "assembleOutput")
@@ -69,6 +67,7 @@ const graph = new StateGraph(AgentStateAnnotation)
 // ── Compile with Postgres Checkpointer ──────────────────────
 
 let _compiledGraph: ReturnType<typeof graph.compile> | null = null;
+let _checkpointer: PostgresSaver | null = null;
 
 /**
  * Get the compiled agent graph with PostgresSaver checkpointer.
@@ -80,8 +79,10 @@ export async function getAgentGraph() {
     const databaseUrl = process.env.DATABASE_URL;
 
     if (databaseUrl) {
-        const checkpointer = PostgresSaver.fromConnString(databaseUrl);
-        await checkpointer.setup(); // Creates langgraph_checkpoints table if needed
+        // Own schema: Supabase exposes `public` over the REST API, and checkpoints hold patient data
+        const checkpointer = PostgresSaver.fromConnString(databaseUrl, { schema: "langgraph" });
+        await checkpointer.setup(); // Creates the checkpoint tables if needed
+        _checkpointer = checkpointer;
         _compiledGraph = graph.compile({ checkpointer });
     } else {
         // Fallback: compile without checkpointer (HITL won't persist across requests)
@@ -92,4 +93,13 @@ export async function getAgentGraph() {
     }
 
     return _compiledGraph;
+}
+
+/** Drop a finished run's checkpoints; its result already lives in consultations.agent_output. */
+export async function deleteAgentThread(threadId: string): Promise<void> {
+    try {
+        await _checkpointer?.deleteThread(threadId);
+    } catch (err) {
+        console.error("Failed to delete agent checkpoints:", err);
+    }
 }

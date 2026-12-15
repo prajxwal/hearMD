@@ -1,24 +1,27 @@
 /**
- * POST /api/agent/run   — Invoke the LangGraph post-consultation agent
- * POST /api/agent/resume — Resume from an escalation interrupt
+ * POST /api/agent/run — Invoke the LangGraph post-consultation agent,
+ * or resume a run paused for escalation (body: { consultationId, threadId, action }).
  *
  * The agent runs after a consultation is completed, performing:
- * - Drug interaction checks (RxNav)
+ * - Drug interaction screen (LLM, advisory)
  * - Note completeness validation (LLM)
  * - Referral detection + letter generation (LLM)
  * - Prescription formatting + lab order sheet (data transforms)
  */
 
 import { NextResponse } from "next/server";
-import { Command } from "@langchain/langgraph";
+import { Command, isInterrupted } from "@langchain/langgraph";
 import { createClient as createServerSupabaseClient } from "@/lib/supabase/server";
 import { createClient } from "@supabase/supabase-js";
-import { getAgentGraph } from "@/lib/agent/graph";
+import { getAgentGraph, deleteAgentThread } from "@/lib/agent/graph";
 import type { AgentOutput } from "@/lib/agent/types";
 import { createRateLimiter, rateLimitResponse } from "@/lib/rate-limit";
 
-// Each run makes 2 Groq calls; keep one doctor from draining the shared Groq quota
+// Each run makes 3 Groq calls; keep one doctor from draining the shared Groq quota
 const limiter = createRateLimiter(10, 15 * 60 * 1000);
+
+// 3 LLM calls (30s timeout each, run in parallel) plus DB work
+export const maxDuration = 60;
 
 /**
  * POST /api/agent/run
@@ -72,136 +75,69 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: "Invalid thread" }, { status: 403 });
     }
 
+    if (action !== undefined && action !== "acknowledged" && action !== "override") {
+        return NextResponse.json({ error: "Invalid action" }, { status: 400 });
+    }
+    if (action && !threadId) {
+        return NextResponse.json({ error: "threadId is required to resume" }, { status: 400 });
+    }
+
+    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    if (!supabaseUrl || !supabaseServiceKey) {
+        return NextResponse.json({ error: "Server not configured" }, { status: 503 });
+    }
+    const adminSupabase = createClient(supabaseUrl, supabaseServiceKey);
+    const saveOutput = (patch: Record<string, unknown>) =>
+        adminSupabase
+            .from("consultations")
+            .update({ ...patch, updated_at: new Date().toISOString() })
+            .eq("id", consultationId);
+
     try {
         const agentGraph = await getAgentGraph();
         const runThreadId = threadId || `agent-${consultationId}-${Date.now()}`;
-
-        // Supabase client with service role for writing agent output
-        const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-        const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-
-        if (!supabaseUrl || !supabaseServiceKey) {
-            return NextResponse.json({ error: "Server not configured" }, { status: 503 });
-        }
-
-        const adminSupabase = createClient(supabaseUrl, supabaseServiceKey);
-
-        // If this is a resume from escalation
-        if (action && threadId) {
-            const resumeResult = await agentGraph.invoke(
-                new Command({ resume: action }),
-                { configurable: { thread_id: threadId } }
-            );
-
-            const agentOutput = stateToAgentOutput(resumeResult, "completed");
-
-            // Store output in DB
-            await adminSupabase
-                .from("consultations")
-                .update({
-                    agent_output: agentOutput,
-                    updated_at: new Date().toISOString(),
-                })
-                .eq("id", consultationId);
-
-            return NextResponse.json(agentOutput);
-        }
-
-        // Fresh agent run
-        // Store thread ID on consultation for potential resume later
-        await adminSupabase
-            .from("consultations")
-            .update({
-                agent_thread_id: runThreadId,
-                agent_output: { status: "running", runAt: new Date().toISOString() },
-                updated_at: new Date().toISOString(),
-            })
-            .eq("id", consultationId);
+        const config = { configurable: { thread_id: runThreadId } };
 
         let result;
-        try {
-            result = await agentGraph.invoke(
-                { consultationId },
-                { configurable: { thread_id: runThreadId } }
-            );
-        } catch (err: unknown) {
-            // Check if this is a GraphInterrupt (escalation)
-            const errorName = err instanceof Error ? err.constructor.name : "";
-            if (errorName === "GraphInterrupt" || (err instanceof Error && err.message?.includes("interrupt"))) {
-                // Graph was interrupted — escalation triggered
-                const escalatedOutput: AgentOutput = {
-                    status: "escalated",
-                    runAt: new Date().toISOString(),
-                    drugInteractions: [],
-                    completenessResult: null,
-                    referralResult: null,
-                    formattedPrescription: [],
-                    labOrderSheet: [],
-                    escalation: true,
-                    escalationAcknowledged: false,
-                };
-
-                // Try to get partial state from the checkpointer
-                try {
-                    const graphState = await agentGraph.getState({
-                        configurable: { thread_id: runThreadId },
-                    });
-                    if (graphState?.values) {
-                        escalatedOutput.drugInteractions = graphState.values.drugInteractions || [];
-                        escalatedOutput.completenessResult = graphState.values.completenessResult || null;
-                        escalatedOutput.referralResult = graphState.values.referralResult || null;
-                    }
-                } catch {
-                    // Partial state retrieval failed — continue with empty
-                }
-
-                await adminSupabase
-                    .from("consultations")
-                    .update({
-                        agent_output: escalatedOutput,
-                        updated_at: new Date().toISOString(),
-                    })
-                    .eq("id", consultationId);
-
-                return NextResponse.json(escalatedOutput);
-            }
-
-            // Re-throw non-interrupt errors
-            throw err;
+        if (action) {
+            // Doctor reviewed the escalation: continue the paused run
+            result = await agentGraph.invoke(new Command({ resume: action }), config);
+        } else {
+            await saveOutput({
+                agent_thread_id: runThreadId,
+                agent_output: { status: "running", runAt: new Date().toISOString() },
+            });
+            result = await agentGraph.invoke({ consultationId }, config);
         }
 
-        // Successful completion — no escalation
-        const agentOutput = stateToAgentOutput(result, "completed");
+        // LangGraph 1.x reports interrupt() in the result (__interrupt__), it does not throw
+        const paused = isInterrupted(result);
+        const status: AgentOutput["status"] = paused ? "escalated" : result.error ? "error" : "completed";
+        const agentOutput = stateToAgentOutput(result, status);
 
-        // Store output in DB
-        await adminSupabase
-            .from("consultations")
-            .update({
-                agent_output: agentOutput,
-                updated_at: new Date().toISOString(),
-            })
-            .eq("id", consultationId);
+        await saveOutput({ agent_output: agentOutput });
+        // A paused run must keep its checkpoints to resume; finished ones don't need them
+        if (!paused) await deleteAgentThread(runThreadId);
 
-        return NextResponse.json(agentOutput);
+        return NextResponse.json(agentOutput, { status: status === "error" ? 500 : 200 });
     } catch (err) {
         console.error("Agent run error:", err);
-        const errorMessage = err instanceof Error ? err.message : "Agent execution failed";
-
-        return NextResponse.json(
-            {
-                status: "error",
-                error: errorMessage,
-                runAt: new Date().toISOString(),
-                drugInteractions: [],
-                completenessResult: null,
-                referralResult: null,
-                formattedPrescription: [],
-                labOrderSheet: [],
-                escalation: false,
-                escalationAcknowledged: false,
-            } as AgentOutput,
-            { status: 500 }
-        );
+        const agentOutput: AgentOutput = {
+            status: "error",
+            error: err instanceof Error ? err.message : "Agent execution failed",
+            runAt: new Date().toISOString(),
+            drugInteractions: [],
+            completenessResult: null,
+            referralResult: null,
+            formattedPrescription: [],
+            labOrderSheet: [],
+            escalation: false,
+            escalationAcknowledged: false,
+        };
+        // Don't leave the consultation stuck on "running"
+        await saveOutput({ agent_output: agentOutput });
+        return NextResponse.json(agentOutput, { status: 500 });
     }
 }
 
@@ -223,6 +159,7 @@ function stateToAgentOutput(
         labOrderSheet: state.labOrderSheet || [],
         escalation: state.escalation || false,
         escalationAcknowledged: state.escalationAcknowledged || false,
+        warnings: state.warnings?.length ? state.warnings : undefined,
         error: state.error || undefined,
     };
 }

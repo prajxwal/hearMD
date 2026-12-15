@@ -3,7 +3,7 @@
  * when a major drug interaction is detected.
  *
  * The graph halts here until the doctor reviews the interaction
- * and resumes via the /api/agent/resume endpoint with a Command.
+ * and resumes via POST /api/agent/run with { threadId, action }.
  */
 
 import { interrupt } from "@langchain/langgraph";

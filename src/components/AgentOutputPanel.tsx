@@ -161,6 +161,9 @@ export function AgentOutputPanel({
                                 {agentOutput.status === "escalated" && "⚠️ Escalation — review required"}
                                 {agentOutput.status === "error" && `❌ Error: ${agentOutput.error}`}
                             </p>
+                            {agentOutput.warnings?.map((w) => (
+                                <p key={w} className="text-xs font-bold text-amber-600 mt-1">⚠️ {w}</p>
+                            ))}
                         </div>
                     </div>
                     <Button
@@ -234,6 +237,9 @@ export function AgentOutputPanel({
                     onToggle={() => toggleSection("interactions")}
                 >
                     <div className="space-y-2">
+                        <p className="text-xs text-[var(--muted)]">
+                            AI-generated and advisory. Verify against a drug reference before acting.
+                        </p>
                         {agentOutput.drugInteractions.map((interaction, idx) => (
                             <div
                                 key={idx}

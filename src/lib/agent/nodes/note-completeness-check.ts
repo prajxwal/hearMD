@@ -6,7 +6,7 @@
  * medication with dosage, follow-up date, and instructions.
  */
 
-import { ChatGroq } from "@langchain/groq";
+import { getAgentLlm } from "../llm";
 import { z } from "zod";
 import type { AgentGraphState } from "../state";
 import type { CompletenessResult } from "../types";
@@ -52,32 +52,15 @@ export async function noteCompletenessCheckNode(
 ): Promise<Partial<AgentGraphState>> {
     const consultation = state.consultation;
 
-    if (!consultation) {
-        return {
-            completenessResult: {
-                missingFields: [{ field: "consultation", severity: "required", suggestion: "No consultation data available" }],
-                overallComplete: false,
-            },
-        };
-    }
+    if (!consultation) return { completenessResult: null };
 
-    const apiKey = process.env.GROQ_API_KEY;
-    if (!apiKey) {
-        return {
-            completenessResult: {
-                missingFields: [],
-                overallComplete: true, // Don't block if LLM is unavailable
-            },
-        };
+    const llm = getAgentLlm();
+    if (!llm) {
+        // Never report "complete" when nothing was checked
+        return { completenessResult: null, warnings: ["Note completeness check unavailable (AI not configured). Review the note manually."] };
     }
 
     try {
-        const llm = new ChatGroq({
-            apiKey,
-            model: "openai/gpt-oss-120b",
-            temperature: 0.1,
-        });
-
         const structuredLlm = llm.withStructuredOutput(CompletenessSchema);
 
         // Build the note summary to evaluate
@@ -116,7 +99,7 @@ Prescription: ${
             Array.isArray(consultation.prescription) && consultation.prescription.length > 0
                 ? consultation.prescription
                       .map(
-                          (med: { name: string; morning?: string; noon?: string; night?: string; timing?: string; duration?: string }) =>
+                          (med) =>
                               `${med.name} — ${med.morning || "0"}-${med.noon || "0"}-${med.night || "0"}, ${med.timing || "N/A"}, ${med.duration || "N/A"}`
                       )
                       .join("\n")
@@ -135,11 +118,6 @@ Instructions / Advice: ${consultation.instructions || "(empty)"}`;
         };
     } catch (err) {
         console.error("Note completeness check failed:", err);
-        return {
-            completenessResult: {
-                missingFields: [],
-                overallComplete: true, // Don't block on LLM failure
-            },
-        };
+        return { completenessResult: null, warnings: ["Note completeness check failed. Review the note manually."] };
     }
 }

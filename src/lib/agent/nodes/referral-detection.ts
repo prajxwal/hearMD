@@ -7,7 +7,7 @@
  * for any mention of referral to another specialist.
  */
 
-import { ChatGroq } from "@langchain/groq";
+import { getAgentLlm } from "../llm";
 import { z } from "zod";
 import type { AgentGraphState } from "../state";
 import type { ReferralResult } from "../types";
@@ -29,6 +29,9 @@ const ReferralSchema = z.object({
         .optional()
         .describe("A complete, professionally formatted referral letter ready to print"),
 });
+
+const PATIENT_NAME = "[PATIENT_NAME]";
+const PATIENT_ID = "[PATIENT_ID]";
 
 const REFERRAL_PROMPT = `You are a clinical documentation assistant for an Indian OPD setting.
 
@@ -61,34 +64,27 @@ RULES:
 - Keywords to look for: "refer", "referral", "consult with", "opinion from", "specialist", specific specialist names
 - If no referral is detected, return detected: false with no other fields.
 - The referral letter should be professional, concise, and ready to print.
-- Use the patient's history context to enrich the letter.`;
+- Use the patient's history context to enrich the letter.
+- Write the patient's name exactly as ${PATIENT_NAME} and their ID exactly as ${PATIENT_ID}; they are filled in later.`;
 
 export async function referralDetectionNode(
     state: AgentGraphState
 ): Promise<Partial<AgentGraphState>> {
     const consultation = state.consultation;
 
-    if (!consultation) {
-        return { referralResult: { detected: false } };
-    }
+    if (!consultation) return { referralResult: null };
 
-    const apiKey = process.env.GROQ_API_KEY;
-    if (!apiKey) {
-        return { referralResult: { detected: false } };
+    const llm = getAgentLlm();
+    if (!llm) {
+        return { referralResult: null, warnings: ["Referral detection unavailable (AI not configured). Check for referrals manually."] };
     }
 
     try {
-        const llm = new ChatGroq({
-            apiKey,
-            model: "openai/gpt-oss-120b",
-            temperature: 0.1,
-        });
-
         const structuredLlm = llm.withStructuredOutput(ReferralSchema);
 
-        // Build context from consultation + patient history
+        // Patient name and ID stay on our side: the LLM writes placeholders that are filled in below
         const patientInfo = consultation.patient
-            ? `Patient: ${consultation.patient.name}, ${consultation.patient.age}/${consultation.patient.gender}, ID: ${consultation.patient.patient_number}`
+            ? `Patient: ${PATIENT_NAME}, ${consultation.patient.age}/${consultation.patient.gender}, ID: ${PATIENT_ID}`
             : "Patient: Unknown";
 
         const doctorInfo = consultation.doctor
@@ -101,7 +97,7 @@ export async function referralDetectionNode(
                 ? state.patientHistory
                       .slice(0, 5) // Last 5 consultations
                       .map(
-                          (h: { created_at: string; chief_complaint?: string | null; diagnosis?: string | null }) =>
+                          (h) =>
                               `- ${new Date(h.created_at).toLocaleDateString("en-IN")}: ${h.chief_complaint || "N/A"} → ${h.diagnosis || "N/A"}`
                       )
                       .join("\n")
@@ -143,7 +139,7 @@ Diagnosis: ${consultation.diagnosis || "(empty)"}
 Current Medications: ${
             Array.isArray(consultation.prescription) && consultation.prescription.length > 0
                 ? consultation.prescription
-                      .map((med: { name: string }) => med.name)
+                      .map((med) => med.name)
                       .join(", ")
                 : "(none)"
         }
@@ -158,11 +154,15 @@ ${historyContext}`;
             { role: "user", content: noteContent },
         ]);
 
-        return {
-            referralResult: result as ReferralResult,
-        };
+        const referral = result as ReferralResult;
+        if (referral.referralLetter && consultation.patient) {
+            referral.referralLetter = referral.referralLetter
+                .replaceAll(PATIENT_NAME, consultation.patient.name)
+                .replaceAll(PATIENT_ID, consultation.patient.patient_number ?? "");
+        }
+        return { referralResult: referral };
     } catch (err) {
         console.error("Referral detection failed:", err);
-        return { referralResult: { detected: false } };
+        return { referralResult: null, warnings: ["Referral detection failed. Check for referrals manually."] };
     }
 }

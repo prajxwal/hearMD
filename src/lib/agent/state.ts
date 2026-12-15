@@ -8,6 +8,8 @@
 import { Annotation } from "@langchain/langgraph";
 
 import type {
+    AgentConsultation,
+    AgentPastConsultation,
     DrugInteractionResult,
     CompletenessResult,
     ReferralResult,
@@ -17,28 +19,23 @@ import type {
 
 // ── State Schema ────────────────────────────────────────────
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
 export const AgentStateAnnotation = Annotation.Root({
     // Input
     consultationId: Annotation<string>,
 
     // Context (set by fetchContext)
-    consultation: Annotation<any>({
-        reducer: (_prev: any, next: any) => next ?? _prev,
+    consultation: Annotation<AgentConsultation | null>({
+        reducer: (_prev, next) => next ?? _prev,
         default: () => null,
     }),
-    patientHistory: Annotation<any[]>({
-        reducer: (_prev: any[], next: any[]) => next ?? _prev,
+    patientHistory: Annotation<AgentPastConsultation[]>({
+        reducer: (_prev, next) => next ?? _prev,
         default: () => [],
     }),
 
-    // Parallel node outputs — reducers to handle fan-in merge
+    // Parallel node outputs: each key has a single writer
     drugInteractions: Annotation<DrugInteractionResult[]>({
-        reducer: (prev: DrugInteractionResult[], next: DrugInteractionResult[]) => {
-            if (prev.length === 0) return next;
-            if (next.length === 0) return prev;
-            return [...next];
-        },
+        reducer: (_prev, next) => next ?? _prev,
         default: () => [],
     }),
     completenessResult: Annotation<CompletenessResult | null>({
@@ -73,12 +70,17 @@ export const AgentStateAnnotation = Annotation.Root({
         default: () => false,
     }),
 
+    // Checks that couldn't run; several parallel nodes may append, so concatenate
+    warnings: Annotation<string[]>({
+        reducer: (prev, next) => [...prev, ...(next ?? [])],
+        default: () => [],
+    }),
+
     // Error
     error: Annotation<string | null>({
         reducer: (_prev: string | null, next: string | null) => next ?? _prev,
         default: () => null,
     }),
 });
-/* eslint-enable @typescript-eslint/no-explicit-any */
 
 export type AgentGraphState = typeof AgentStateAnnotation.State;

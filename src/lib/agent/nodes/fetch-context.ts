@@ -9,6 +9,7 @@
 import { createClient } from "@supabase/supabase-js";
 
 import type { AgentGraphState } from "../state";
+import type { AgentConsultation, AgentPastConsultation } from "../types";
 
 export async function fetchContextNode(
     state: AgentGraphState
@@ -52,7 +53,7 @@ export async function fetchContextNode(
         }
 
         // Normalize nested relations (Supabase can return arrays for single relations)
-        const normalizedConsultation = {
+        const normalizedConsultation: AgentConsultation = {
             ...consultation,
             patient: Array.isArray(consultation.patient)
                 ? consultation.patient[0]
@@ -86,7 +87,7 @@ export async function fetchContextNode(
 
         return {
             consultation: normalizedConsultation,
-            patientHistory: patientHistory || [],
+            patientHistory: (patientHistory || []) as AgentPastConsultation[],
         };
     } catch (err) {
         const message = err instanceof Error ? err.message : "Unknown error fetching context";

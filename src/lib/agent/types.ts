@@ -5,6 +5,21 @@
  * and the aggregate AgentOutput stored in the consultation record.
  */
 
+import type { ConsultationDetail, DoctorProfile, PatientSummary, PatientConsultation } from "@/lib/types";
+
+// ── Agent input context ─────────────────────────────────────
+
+/** Consultation as loaded by fetchContext */
+export interface AgentConsultation
+    extends Omit<ConsultationDetail, "agent_output" | "agent_thread_id" | "patient"> {
+    patient_id: string;
+    patient: PatientSummary | null;
+    doctor: Pick<DoctorProfile, "full_name" | "specialization" | "registration_number" | "clinic_name" | "clinic_address"> | null;
+}
+
+/** Past consultation of the same patient, used as context */
+export type AgentPastConsultation = Pick<PatientConsultation, "id" | "created_at" | "chief_complaint" | "diagnosis" | "prescription" | "instructions">;
+
 // ── Drug Interaction Types ──────────────────────────────────
 
 export type InteractionSeverity = "major" | "moderate" | "minor";
@@ -105,6 +120,9 @@ export interface AgentOutput {
     escalation: boolean;
     /** Whether the doctor acknowledged the escalation */
     escalationAcknowledged: boolean;
+
+    /** Checks that could not run, so the doctor knows what wasn't verified */
+    warnings?: string[];
 
     /** Error message if the agent failed */
     error?: string;
