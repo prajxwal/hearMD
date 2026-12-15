@@ -35,7 +35,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 function AppShell({ children }: { children: React.ReactNode }) {
     const pathname = usePathname();
     const router = useRouter();
-    const { doctor } = useDoctor();
+    const { doctor, loading } = useDoctor();
 
     const [sidebarOpen, setSidebarOpen] = useState(false);
     const [loggingOut, setLoggingOut] = useState(false);
@@ -144,7 +144,7 @@ function AppShell({ children }: { children: React.ReactNode }) {
                     <div className="flex-1" />
                     <div className="flex items-center gap-4">
                         <div className="text-right">
-                            <p className="text-sm font-bold">{doctor?.full_name || "Loading..."}</p>
+                            <p className="text-sm font-bold">{doctor?.full_name || (loading ? "Loading..." : "")}</p>
                             <p className="text-xs text-[var(--muted)]">{doctor?.specialization || ""}</p>
                         </div>
                         <div className="h-10 w-10 flex items-center justify-center border-2 border-[var(--border)] text-sm font-bold">

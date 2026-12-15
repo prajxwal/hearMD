@@ -1,4 +1,4 @@
-import { SupabaseClient } from "@supabase/supabase-js";
+import type { SupabaseClient, User } from "@supabase/supabase-js";
 
 /**
  * Format a date as a relative string ("Today", "Yesterday", "3 days ago")
@@ -41,25 +41,22 @@ export function formatDateTime(date: string): string {
 }
 
 /**
- * Generate the next sequential patient number (P-0001, P-0002, ...).
- *
- * Queries the latest patient_number and increments. This is NOT fully
- * race-condition-proof without a DB sequence, but it uses ordering by
- * patient_number descending to be more reliable than ordering by created_at,
- * which can produce duplicates under concurrent inserts.
+ * Create the doctor row from the details saved at signup, if it doesn't exist yet.
+ * Signup can't insert it: with email confirmation on there is no session until the link is clicked.
  */
-export async function generatePatientNumber(supabase: SupabaseClient): Promise<string> {
-    const { data: lastPatient } = await supabase
-        .from("patients")
-        .select("patient_number")
-        .not("patient_number", "is", null)
-        .order("patient_number", { ascending: false })
-        .limit(1)
-        .single();
+export async function ensureDoctorProfile(supabase: SupabaseClient, user: User): Promise<void> {
+    const { data: existing } = await supabase.from("doctors").select("id").eq("user_id", user.id).maybeSingle();
+    if (existing) return;
 
-    const nextNum = lastPatient?.patient_number
-        ? parseInt(lastPatient.patient_number.replace("P-", "")) + 1
-        : 1;
+    const meta = user.user_metadata ?? {};
+    if (!meta.full_name || !meta.registration_number || !meta.specialization) return; // account made before signup saved these
 
-    return `P-${nextNum.toString().padStart(4, "0")}`;
+    const { error } = await supabase.from("doctors").insert({
+        user_id: user.id,
+        email: user.email,
+        full_name: meta.full_name,
+        registration_number: meta.registration_number,
+        specialization: meta.specialization,
+    });
+    if (error) throw error;
 }

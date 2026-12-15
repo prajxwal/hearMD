@@ -1,10 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { toast } from "sonner";
+import { ensureDoctorProfile } from "@/lib/utils";
+import { VerifyEmailOtp } from "@/components/VerifyEmailOtp";
 
 export default function LoginPage() {
     const router = useRouter();
@@ -14,6 +16,14 @@ export default function LoginPage() {
     const [password, setPassword] = useState("");
     const [showPassword, setShowPassword] = useState(false);
     const [loading, setLoading] = useState(false);
+    const [verifyEmail, setVerifyEmail] = useState<string | null>(null);
+
+    // Set by /callback when a confirmation link can't be used
+    useEffect(() => {
+        if (new URLSearchParams(window.location.search).get("error")) {
+            toast.error("That link is invalid or expired. Please sign in.");
+        }
+    }, []);
 
     const handleLogin = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -26,17 +36,25 @@ export default function LoginPage() {
         setLoading(true);
 
         try {
-            const { error } = await supabase.auth.signInWithPassword({
+            const { data, error } = await supabase.auth.signInWithPassword({
                 email,
                 password,
             });
 
+            if (error?.code === "email_not_confirmed") {
+                // Account never confirmed: send a fresh code and verify here
+                const { error: resendError } = await supabase.auth.resend({ type: "signup", email });
+                if (resendError) throw resendError;
+                setVerifyEmail(email);
+                return;
+            }
             if (error) throw error;
+            await ensureDoctorProfile(supabase, data.user);
 
             router.push("/dashboard");
             router.refresh();
         } catch (error: unknown) {
-            const message = error instanceof Error ? error.message : "Login failed";
+            const message = (error as { message?: string })?.message || "Login failed";
             toast.error(message);
         } finally {
             setLoading(false);
@@ -52,7 +70,9 @@ export default function LoginPage() {
                     <p className="text-sm text-[var(--muted)]">AI OPD Assistant</p>
                 </div>
 
-                {/* Login Form */}
+                {verifyEmail ? (
+                    <VerifyEmailOtp email={verifyEmail} />
+                ) : (
                 <form onSubmit={handleLogin} className="space-y-6">
                     <div className="space-y-4">
                         {/* Email */}
@@ -113,6 +133,7 @@ export default function LoginPage() {
                         {loading ? "Signing in..." : "Sign In"}
                     </button>
                 </form>
+                )}
 
                 {/* Sign Up Link */}
                 <p className="text-center text-sm text-[var(--muted)]">

@@ -45,6 +45,13 @@ export async function middleware(request: NextRequest) {
         request.nextUrl.pathname.startsWith("/signup") ||
         request.nextUrl.pathname.startsWith("/forgot-password");
 
+    // Auth links fall back to the Site URL (/?code=...) when the redirect URL isn't allow-listed
+    if (request.nextUrl.pathname === "/" && request.nextUrl.searchParams.has("code")) {
+        const url = request.nextUrl.clone();
+        url.pathname = "/callback";
+        return NextResponse.redirect(url);
+    }
+
     // Redirect unauthenticated users to login
     if (isProtectedRoute && !user) {
         const url = request.nextUrl.clone();

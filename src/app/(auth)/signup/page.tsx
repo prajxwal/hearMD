@@ -5,6 +5,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { toast } from "sonner";
+import { ensureDoctorProfile } from "@/lib/utils";
+import { VerifyEmailOtp } from "@/components/VerifyEmailOtp";
 
 const specializations = [
     "General Medicine",
@@ -30,6 +32,7 @@ export default function SignupPage() {
     const [customSpecialization, setCustomSpecialization] = useState("");
     const [showPassword, setShowPassword] = useState(false);
     const [loading, setLoading] = useState(false);
+    const [sentTo, setSentTo] = useState<string | null>(null);
 
     const validateForm = (): boolean => {
         if (!fullName || fullName.length < 3) {
@@ -87,31 +90,38 @@ export default function SignupPage() {
         setLoading(true);
 
         try {
-            // Create auth user
+            // Profile details ride along as user metadata; the doctor row is created once there's a session
             const { data: authData, error: authError } = await supabase.auth.signUp({
                 email,
                 password,
+                options: {
+                    emailRedirectTo: `${window.location.origin}/callback`,
+                    data: {
+                        full_name: fullName,
+                        registration_number: registrationNumber,
+                        specialization: specialization === "Other" ? customSpecialization : specialization,
+                    },
+                },
             });
 
             if (authError) throw authError;
             if (!authData.user) throw new Error("Failed to create account");
+            // Supabase returns a user with no identities instead of an error when the email is taken
+            if (authData.user.identities?.length === 0) {
+                throw new Error("An account with this email already exists. Please sign in.");
+            }
 
-            // Create doctor profile
-            const { error: profileError } = await supabase.from("doctors").insert({
-                user_id: authData.user.id,
-                full_name: fullName,
-                email: email,
-                registration_number: registrationNumber,
-                specialization: specialization === "Other" ? customSpecialization : specialization,
-            });
+            if (!authData.session) {
+                setSentTo(email); // email confirmation required: show the code step
+                return;
+            }
 
-            if (profileError) throw profileError;
-
+            await ensureDoctorProfile(supabase, authData.user);
             toast.success(`Welcome, Dr. ${fullName}!`);
             router.push("/dashboard");
             router.refresh();
         } catch (error: unknown) {
-            const message = error instanceof Error ? error.message : "Signup failed";
+            const message = (error as { message?: string })?.message || "Signup failed";
             toast.error(message);
         } finally {
             setLoading(false);
@@ -127,7 +137,9 @@ export default function SignupPage() {
                     <p className="text-sm text-[var(--muted)]">Create your account</p>
                 </div>
 
-                {/* Signup Form */}
+                {sentTo ? (
+                    <VerifyEmailOtp email={sentTo} />
+                ) : (
                 <form onSubmit={handleSignup} className="space-y-6">
                     <div className="space-y-4">
                         {/* Full Name */}
@@ -262,6 +274,7 @@ export default function SignupPage() {
                         {loading ? "Creating account..." : "Create Account"}
                     </button>
                 </form>
+                )}
 
                 {/* Login Link */}
                 <p className="text-center text-sm text-[var(--muted)]">
